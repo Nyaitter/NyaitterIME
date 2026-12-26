@@ -48,7 +48,7 @@ import { convert, toHiragana } from 'nyaitter-ime';
 </script>
 ```
 
-辞書を使う `convert()` は `NyaitterIME.ready` の完了後に呼び出してください。
+`convert()` は `NyaitterIME.ready` の完了後に呼び出してください。拡張辞書の読み込みが終わると、専門用語などの変換も利用できます。
 
 `toHiragana()` は辞書の読み込み前でも利用できます。
 

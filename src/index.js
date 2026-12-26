@@ -10,9 +10,11 @@ let defaultJapanizer = null;
 
 function getDefaultDictionary() {
   if (!defaultDictionary) {
-    const file = path.resolve(__dirname, '..', 'data', 'nyaitter-ime-core.bin.gz');
-    const bytes = zlib.gunzipSync(fs.readFileSync(file));
-    defaultDictionary = new core.RuntimeDictionary(bytes);
+    const dir = path.resolve(__dirname, '..', 'data');
+    const read = file => zlib.gunzipSync(fs.readFileSync(path.join(dir, file)));
+    const dictionary = new core.RuntimeDictionary(read('nyaitter-ime-core.bin.gz'));
+    dictionary.addExpansion(read('nyaitter-ime-extension.bin.gz'));
+    defaultDictionary = dictionary;
   }
   return defaultDictionary;
 }

@@ -24,6 +24,7 @@
     "data",
     "tools/build-browser.js",
     "tools/build-mozc-runtime-stream.js",
+    "tools/build-split-dictionary.js",
     "test",
     "README.md",
     "LICENSE",
@@ -34,6 +35,7 @@
   "scripts": {
     "build": "node tools/build-browser.js",
     "test": "node --test",
+    "split-dict": "node tools/build-split-dictionary.js",
     "update-dict": "node tools/build-mozc-runtime-stream.js",
     "pack:check": "npm pack --dry-run"
   },

@@ -2,9 +2,11 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const readline = require('node:readline');
 const zlib = require('node:zlib');
 const { once } = require('node:events');
+const { buildSplitDictionary } = require('./build-split-dictionary');
 
 const MAGIC = Buffer.from('NYIME005');
 
@@ -171,17 +173,7 @@ async function writeLexicon(stream, sources) {
   for (const group of mergedGroups(sources)) await writeGroup(stream, group.reading, group.candidates);
 }
 
-async function main() {
-  const [mozcRootArg, outputArg] = process.argv.slice(2);
-  if (!mozcRootArg) {
-    console.error('Usage: node tools/build-mozc-runtime-stream.js <mozc-root> [output.gz]');
-    console.error('The Mozc checkout must contain src/data/dictionary_oss and src/data/rules.');
-    process.exitCode = 1;
-    return;
-  }
-
-  const root = path.resolve(__dirname, '..');
-  const mozcRoot = path.resolve(mozcRootArg);
+async function buildDictionary(mozcRoot, outputPath) {
   const dictDir = path.join(mozcRoot, 'src', 'data', 'dictionary_oss');
   const dictionaryFiles = [
     ...Array.from({ length: 10 }, (_, i) => path.join(dictDir, `dictionary${String(i).padStart(2, '0')}.txt`)),
@@ -190,7 +182,6 @@ async function main() {
   const connectionFile = path.join(dictDir, 'connection_single_column.txt');
   const idFile = path.join(dictDir, 'id.def');
   const boundaryFile = path.join(mozcRoot, 'src', 'data', 'rules', 'boundary.def');
-  const outputPath = path.resolve(outputArg || path.join(root, 'data', 'nyaitter-ime-core.bin.gz'));
 
   const { size, matrix } = await readConnectionMatrix(connectionFile);
   const penalties = buildBoundaryPenalties(boundaryFile, idFile, size);
@@ -217,6 +208,30 @@ async function main() {
   await once(output, 'close');
 
   console.log(JSON.stringify({ source: 'Mozc OSS', matrixSize: size, sourceEntries: lexiconIndex.sourceEntries, groups: lexiconIndex.groups, maxReadingLength: lexiconIndex.maxReadingLength, output: outputPath, compressedBytes: fs.statSync(outputPath).size }, null, 2));
+}
+
+async function main() {
+  const [mozcRootArg, outputArg] = process.argv.slice(2);
+  if (!mozcRootArg) {
+    console.error('Usage: node tools/build-mozc-runtime-stream.js <mozc-root> [output.gz]');
+    console.error('The Mozc checkout must contain src/data/dictionary_oss and src/data/rules.');
+    process.exitCode = 1;
+    return;
+  }
+
+  const mozcRoot = path.resolve(mozcRootArg);
+  if (outputArg) {
+    await buildDictionary(mozcRoot, path.resolve(outputArg));
+    return;
+  }
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'nyaitter-ime-'));
+  try {
+    const complete = path.join(temp, 'dictionary.gz');
+    await buildDictionary(mozcRoot, complete);
+    buildSplitDictionary(complete, path.resolve(__dirname, '..', 'data'));
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
 }
 
 if (require.main === module) {

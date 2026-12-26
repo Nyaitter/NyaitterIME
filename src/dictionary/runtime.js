@@ -4,6 +4,8 @@ const MAGIC_V2 = 'NYIME002';
 const MAGIC_V3 = 'NYIME003';
 const MAGIC_V4 = 'NYIME004';
 const MAGIC_V5 = 'NYIME005';
+const CORE_WITH_EXPANSION = 1;
+const EXPANSION = 2;
 const HASH_OFFSET = 0x811c9dc5;
 const HASH_PRIME = 0x01000193;
 const CACHE_LIMIT = 16384;
@@ -36,6 +38,8 @@ class RuntimeDictionary {
     if (magic !== MAGIC_V2 && magic !== MAGIC_V3 && magic !== MAGIC_V4 && magic !== MAGIC_V5) throw new Error('Invalid NyaitterIME dictionary');
 
     this.version = magic === MAGIC_V5 ? 5 : (magic === MAGIC_V4 ? 4 : (magic === MAGIC_V3 ? 3 : 2));
+    this.kind = this.version === 5 ? this.view.getUint16(18, true) : 0;
+    this.expansion = null;
     if (this.version === 5) {
       this.leftSize = this.view.getUint16(8, true);
       this.rightSize = this.view.getUint16(10, true);
@@ -121,7 +125,7 @@ class RuntimeDictionary {
     const { bytes, view } = this;
     const { groupCount, groupOffsetsOffset, lexiconOffset } = this;
     let offsets = null;
-    if (groupOffsetsOffset % 4 === 0) offsets = new Uint32Array(bytes.buffer, bytes.byteOffset + groupOffsetsOffset, groupCount);
+    if ((bytes.byteOffset + groupOffsetsOffset) % 4 === 0) offsets = new Uint32Array(bytes.buffer, bytes.byteOffset + groupOffsetsOffset, groupCount);
     for (let i = 0; i < groupCount; i += 1) {
       const relative = offsets ? offsets[i] : view.getUint32(groupOffsetsOffset + i * 4, true);
       const offset = lexiconOffset + relative;
@@ -147,13 +151,25 @@ class RuntimeDictionary {
     this.groupOffsets = offsets;
   }
 
+  addExpansion(data) {
+    const expansion = new RuntimeDictionary(data);
+    if (this.kind !== CORE_WITH_EXPANSION || expansion.kind !== EXPANSION
+        || expansion.leftSize !== 0 || expansion.rightSize !== 0
+        || expansion.maxReadingLength !== this.maxReadingLength) {
+      throw new Error('Invalid NyaitterIME dictionary expansion');
+    }
+    this.expansion = expansion;
+    this.cache.clear();
+  }
+
   lookup(reading) {
     const cached = this.cache.get(reading);
     if (cached !== undefined) return cached;
     const groupOffset = this.version >= 5 ? this.#findGroupOffset(reading) : this.index.get(reading);
     if (groupOffset === undefined) {
-      this.#cache(reading, []);
-      return [];
+      const candidates = this.expansion?.lookup(reading) ?? [];
+      this.#cache(reading, candidates);
+      return candidates;
     }
 
     let offset = groupOffset;
@@ -260,4 +276,4 @@ class RuntimeDictionary {
   }
 }
 
-module.exports = { RuntimeDictionary };
+module.exports = { RuntimeDictionary, CORE_WITH_EXPANSION, EXPANSION };
