@@ -108,7 +108,19 @@ function isAscii(char) {
   return code >= 0x20 && code <= 0x7E;
 }
 
-function buildEdges(text, dictionary, position) {
+function scanAsciiRun(text, start) {
+  let end = start;
+  let lastLetter = -1;
+  let lastNonNumeric = -1;
+  for (; isAscii(text[end]); end += 1) {
+    const char = text[end];
+    if ((char >= 'A' && char <= 'Z') || (char >= 'a' && char <= 'z')) lastLetter = end;
+    if ((char < '0' || char > '9') && char !== '.' && char !== ',') lastNonNumeric = end;
+  }
+  return { end, lastLetter, lastNonNumeric };
+}
+
+function buildEdges(text, dictionary, position, asciiRun) {
   const edges = [];
   const max = Math.min(text.length, position + dictionary.maxReadingLength);
 
@@ -162,9 +174,8 @@ function buildEdges(text, dictionary, position) {
   }
 
   const current = text[position];
-  if (isAscii(current)) {
-    let end = position + 1;
-    while (end < text.length && isAscii(text[end])) end += 1;
+  if (position < asciiRun.end) {
+    const { end, lastLetter, lastNonNumeric } = asciiRun;
     const run = text.slice(position, end);
     // Only word-like spans act as loanwords / numerals. A whitespace or
     // punctuation run is a neutral break: giving it noun ids would lend
@@ -172,10 +183,10 @@ function buildEdges(text, dictionary, position) {
     // うえから したまで must not turn した into a verb).
     let leftId = OOV_LEFT_ID;
     let rightId = OOV_RIGHT_ID;
-    if (/[A-Za-z]/.test(run)) {
+    if (position <= lastLetter) {
       leftId = ASCII_LEFT_ID;
       rightId = ASCII_RIGHT_ID;
-    } else if (/^[0-9][0-9.,]*$/.test(run)) {
+    } else if (position > lastNonNumeric && /[0-9]/.test(current)) {
       leftId = NUMERIC_LEFT_ID;
       rightId = NUMERIC_RIGHT_ID;
     }
@@ -209,12 +220,14 @@ function viterbi(text, dictionary) {
   lists[0].push(start);
   marks[0] = 1;
   nodes[0] = start;
+  let asciiRun = { end: 0 };
 
   for (let position = 0; position < length; position += 1) {
     const states = lists[position];
     const stateCount = states.length;
     if (stateCount === 0) continue;
-    for (const edge of buildEdges(text, dictionary, position)) {
+    if (position >= asciiRun.end && isAscii(text[position])) asciiRun = scanAsciiRun(text, position);
+    for (const edge of buildEdges(text, dictionary, position, asciiRun)) {
       let bestPrevious = null;
       let bestScore = Infinity;
       const edgeCost = edge.cost;

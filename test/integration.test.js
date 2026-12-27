@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { Japanizer, convert, createSession, toHiragana } = require('../src');
+const { Converter, Dictionary, Japanizer, convert, createSession, normalizeInputSymbols, toHiragana } = require('../src');
 
 test('default conversion returns the top Japanese candidate', () => {
   const ime = new Japanizer();
@@ -57,6 +57,29 @@ test('gives digit spans numeral connections', () => {
   assert.equal(convert('100en'), '100円');
   assert.equal(convert('5ji'), '5時');
   assert.equal(convert('3hon'), '3本');
+});
+
+test('keeps the identity edge class for suffixes of a mixed ASCII run', () => {
+  const dictionary = new Dictionary([['ABC ', '漢', -1000], ['語12', '語十二', -1000]]);
+  const converter = new Converter();
+  const result = converter.debug('ABC 12,3語12.4', dictionary);
+  assert.equal(result.output, '漢12,3語十二.4');
+  assert.equal(result.cost, -1760);
+  assert.deepEqual(result.path.filter(edge => edge.kind === 'identity').map(edge => [edge.reading, edge.rightId]), [
+    ['12,3', 2044],
+    ['.4', 5968],
+  ]);
+  assert.equal(converter.debug('ABCD 12,3語12.4', dictionary).path[0].rightId, 1841);
+});
+
+test('normalizes punctuation using the immediately adjacent characters', () => {
+  for (const [input, expected] of [
+    ['ねこ,ABC ねこ ,ABC', 'ねこ、ABC ねこ ,ABC'],
+    ['ねこ\n,ABC ねこ\u00a0,ABC', 'ねこ\n,ABC ねこ\u00a0,ABC'],
+    ['🙂,A\r\n.A', '🙂、A\r\n.A'],
+    ['(A)[ね]{1}ね)🐱!', '(A)［ね］{1}ね）🐱！'],
+    ['a-b a-ね ね-b 1.23', 'a-b aーね ねーb 1.23'],
+  ]) assert.equal(normalizeInputSymbols(input), expected);
 });
 
 test('incremental input matches converting the whole text', () => {

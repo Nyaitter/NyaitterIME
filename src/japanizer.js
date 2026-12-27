@@ -195,8 +195,8 @@ function findEnglishSpans(run, kana, starts, ime, options) {
 
 function normalizeInputSymbols(text) {
   return text.replace(/[,.!?;:()\[\]{}\-]/g, (symbol, offset, value) => {
-    const before = value.slice(0, offset).match(/[^\s]$/)?.[0] ?? '';
-    const after = value.slice(offset + 1).match(/^[^\s]/)?.[0] ?? '';
+    const before = value[offset - 1] ?? '';
+    const after = value[offset + 1] ?? '';
     const beforeEnglish = /[A-Za-z0-9]/.test(before);
     const afterEnglish = /[A-Za-z0-9]/.test(after);
     const englishContext = symbol === '-'
@@ -205,7 +205,7 @@ function normalizeInputSymbols(text) {
         ? afterEnglish
         : (symbol === ')' || symbol === ']' || symbol === '}')
           ? beforeEnglish
-          : beforeEnglish || (!before && afterEnglish);
+          : beforeEnglish || (afterEnglish && (!before || /\s/.test(before)));
     if (englishContext) return symbol;
     return ({ ',': '、', '.': '。', '!': '！', '?': '？', ';': '；', ':': '：', '(': '（', ')': '）', '[': '［', ']': '］', '{': '｛', '}': '｝', '-': 'ー' })[symbol];
   });

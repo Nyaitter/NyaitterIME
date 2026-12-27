@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
+const { defaultRomanizer } = require('../src');
 
 test('browser bundle exposes NyaitterIME global', () => {
   const code = fs.readFileSync(path.join(__dirname, '..', 'dist', 'nyaitter-ime.js'), 'utf8');
@@ -15,6 +16,16 @@ test('browser bundle exposes NyaitterIME global', () => {
   assert.equal(context.globalThis.NyaitterIME.toHiragana('neko,inu'), 'ねこ、いぬ');
   assert.equal(typeof context.globalThis.NyaitterIME.convert, 'function');
   assert.equal(typeof context.globalThis.NyaitterIME.ready?.then, 'function');
+});
+
+test('bundled English words preserve the same romaji boundaries as Node', () => {
+  const code = fs.readFileSync(path.join(__dirname, '..', 'dist', 'nyaitter-ime.min.js'), 'utf8');
+  const context = vm.createContext({});
+  vm.runInContext(code, context);
+  const inputs = ['Aardvarkhamiru', 'Pushsita', 'Counterrevolutionarywomiru', 'Zymurgyhamuzukasii'];
+  for (const input of inputs) {
+    assert.equal(context.NyaitterIME.defaultRomanizer.convert(input), defaultRomanizer.convert(input));
+  }
 });
 
 const dataDir = path.join(__dirname, '..', 'data');
