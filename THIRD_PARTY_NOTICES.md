@@ -12,3 +12,8 @@ NyaitterIME's JavaScript source code is MIT-licensed; the bundled dictionary and
 The English word list used to distinguish English spans is generated from the English Speller Database (ESDB), American English, size 60, variant level 1. Its required copyright and permission notice is reproduced in [LICENSE-ESDB](LICENSE-ESDB).
 
 - ESDB: https://github.com/en-wl/wordlist
+
+The separate orthography data in `data/nyaitter-ime-orthography.json.gz` is
+derived from **JMdict** by the Electronic Dictionary Research and Development
+Group (EDRDG), under CC BY-SA 4.0. Its attribution and changes are recorded in
+[LICENSE-JMDICT](LICENSE-JMDICT); the data contains no definitions.

@@ -48,7 +48,7 @@ import { convert, toHiragana } from 'nyaitter-ime';
 </script>
 ```
 
-`convert()` は `NyaitterIME.ready` の完了後に呼び出してください。拡張辞書の読み込みが終わると、専門用語などの変換も利用できます。
+`convert()` はすべての辞書がそろう `NyaitterIME.ready` の完了後に呼び出してください。読み込み中は `NyaitterIME.coreReady` から、かなの入力を続けられます。変換辞書の読み込みに失敗した場合は `NyaitterIME.ensureReady()` で再試行できます。
 
 `toHiragana()` は辞書の読み込み前でも利用できます。
 
@@ -188,3 +188,13 @@ npm run update-dict -- path/to/mozc
 NyaitterIME 本体は MIT License で公開されています。
 
 辞書などの第三者由来データについては [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)、[LICENSE-MOZC](LICENSE-MOZC)、[LICENSE-ESDB](LICENSE-ESDB) を参照してください。
+
+### 表記辞書の更新
+
+[JMdict](https://www.edrdg.org/wiki/JMdict-EDICT_Dictionary_Project.html) の JMdict_e.gz を取得し、その版の日付を指定します。先に変換辞書を用意してください。
+
+```bash
+npm run build-orthography -- JMdict_e.gz YYYY-MM-DD
+```
+
+表記辞書の利用条件は [LICENSE-JMDICT](LICENSE-JMDICT) を参照してください。

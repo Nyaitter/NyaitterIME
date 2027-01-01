@@ -11,6 +11,8 @@ const defaultDictionaryUrl = scriptUrl
   : '../data/nyaitter-ime-core.bin.gz';
 
 let defaultJapanizer = null;
+let provisionalJapanizer = null;
+let fullReadyPromise = null;
 
 async function gunzipResponse(response) {
   if (!response.ok) throw new Error(`Dictionary download failed: ${response.status} ${response.statusText}`);
@@ -21,12 +23,35 @@ async function gunzipResponse(response) {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-async function loadCoreDictionary(url, expansionUrl) {
-  const bytes = await gunzipResponse(await fetch(url));
+async function loadCoreDictionary(url, expansionUrl, orthographyUrl) {
+  const corePath = String(url).split(/[?#]/, 1)[0];
+  const directory = corePath.slice(0, corePath.lastIndexOf('/') + 1);
+  const coreResponse = fetch(url);
+  const readOrthography = async () => {
+    const response = await fetch(orthographyUrl ?? directory + 'nyaitter-ime-orthography.json.gz');
+    return JSON.parse(new TextDecoder().decode(await gunzipResponse(response)));
+  };
+  const safeRead = () => readOrthography().then(data => ({ data }), error => ({ error }));
+  let initial = safeRead();
+  const bytes = await gunzipResponse(await coreResponse);
   const dictionary = new core.RuntimeDictionary(bytes);
+  let orthographyPending;
+  dictionary.loadOrthography = () => {
+    if (!orthographyPending) {
+      const request = initial ?? safeRead();
+      initial = null;
+      orthographyPending = request.then(({ data, error }) => {
+        if (error) throw error;
+        dictionary.setOrthography(data);
+      }).catch(error => {
+        orthographyPending = undefined;
+        throw error;
+      });
+    }
+    return orthographyPending;
+  };
   if (dictionary.kind === CORE_WITH_EXPANSION) {
-    const corePath = String(url).split(/[?#]/, 1)[0];
-    const sibling = corePath.slice(0, corePath.lastIndexOf('/') + 1) + 'nyaitter-ime-extension.bin.gz';
+    const sibling = directory + 'nyaitter-ime-extension.bin.gz';
     let pending;
     dictionary.loadExpansion = () => {
       if (!pending) {
@@ -46,24 +71,28 @@ async function loadCoreDictionary(url, expansionUrl) {
 
 async function loadDictionary(url = defaultDictionaryUrl) {
   const dictionary = await loadCoreDictionary(url);
-  await dictionary.loadExpansion?.();
+  await Promise.all([dictionary.loadOrthography?.(), dictionary.loadExpansion?.()]);
   return dictionary;
 }
 
-async function create(options = {}) {
+async function createCore(options = {}) {
   if (options.dictionary != null) return new core.Japanizer(options);
-  const dictionary = await loadCoreDictionary(options.dictionaryUrl ?? defaultDictionaryUrl, options.expansionUrl);
-  const ime = new core.Japanizer({ ...options, dictionary });
-  if (dictionary.loadExpansion) {
-    setTimeout(() => {
-      dictionary.loadExpansion().catch(error => console.warn(error));
-    }, 0);
-  }
+  const dictionary = await loadCoreDictionary(options.dictionaryUrl ?? defaultDictionaryUrl, options.expansionUrl, options.orthographyUrl);
+  return new core.Japanizer({ ...options, dictionary });
+}
+
+async function withFullDictionary(ime) {
+  if (ime) await Promise.all([ime.dictionary.loadOrthography?.(), ime.dictionary.loadExpansion?.()]);
   return ime;
 }
 
+async function create(options = {}) {
+  return withFullDictionary(await createCore(options));
+}
+
 async function init(options = {}) {
-  defaultJapanizer = await create(options);
+  provisionalJapanizer = await createCore(options);
+  defaultJapanizer = await withFullDictionary(provisionalJapanizer);
   return defaultJapanizer;
 }
 
@@ -78,11 +107,31 @@ function createSession(options) {
 }
 
 function toHiragana(text, options) {
-  if (defaultJapanizer) return defaultJapanizer.toHiragana(text, options);
+  if (defaultJapanizer || provisionalJapanizer) return (defaultJapanizer || provisionalJapanizer).toHiragana(text, options);
   return core.normalizeInputSymbols(core.defaultRomanizer.convert(text, options));
 }
 
-const ready = typeof fetch === 'function' ? init() : Promise.resolve(null);
+// The core can provide a reading immediately; kanji conversion is ready only
+// when all dictionary entries are available. Reuse the same expansion request.
+const coreReady = typeof fetch === 'function' ? createCore().then(ime => {
+  provisionalJapanizer = ime;
+  return ime;
+}) : Promise.resolve(null);
+
+function ensureReady() {
+  if (defaultJapanizer) return Promise.resolve(defaultJapanizer);
+  if (!fullReadyPromise) {
+    fullReadyPromise = coreReady.then(withFullDictionary).then(ime => {
+      defaultJapanizer = ime;
+      return ime;
+    }).catch(error => {
+      fullReadyPromise = null;
+      throw error;
+    });
+  }
+  return fullReadyPromise;
+}
+const ready = ensureReady();
 
 module.exports = {
   ...core,
@@ -93,6 +142,8 @@ module.exports = {
   createSession,
   toHiragana,
   ready,
+  coreReady,
+  ensureReady,
   defaultDictionaryUrl
 };
 
@@ -565,7 +616,65 @@ module.exports = { Converter, defaultConverter };
 "src/converter/viterbi.js":function(module,exports,__require){
 'use strict';
 
+const { RuntimeDictionary } = __require("src/dictionary/runtime.js");
 const UNKNOWN_COST = 8000;
+const MIN_DUPLICATED_STEM_COST = 3000;
+const PHONETIC_COST = 4800;
+const MIMETIC_ID = 16;
+const SAHEN_NOUN_ID = 1841;
+const COMMON_NOUN_ID = 1851;
+const ADJECTIVAL_NOUN_ID = 1931;
+const INTERJECTION_ID = 2591;
+const MOZC_CONTEXT_COUNT = 2672;
+const ORTHOGRAPHY_POS_IDS = [COMMON_NOUN_ID, SAHEN_NOUN_ID, MIMETIC_ID, ADJECTIVAL_NOUN_ID, INTERJECTION_ID];
+
+function allowPhoneticReading(reading, dictionary) {
+  return dictionary instanceof RuntimeDictionary
+    && dictionary.leftSize === MOZC_CONTEXT_COUNT && dictionary.rightSize === MOZC_CONTEXT_COUNT
+    && !dictionary.customReadings?.includes(reading);
+}
+
+function repeatedStem(reading) {
+  if (reading.length < 4 || reading.length % 2) return null;
+  const stem = reading.slice(0, reading.length / 2);
+  return stem + stem === reading ? stem : null;
+}
+
+function hasCommonStem(stem, dictionary) {
+  return stem != null && dictionary.lookup(stem).some(entry => entry.cost < MIN_DUPLICATED_STEM_COST);
+}
+
+// Only lexical evidence can add a missing everyday spelling. Do not demote
+// an established exact match or override a custom word.
+function phoneticAlternatives(reading, candidates, dictionary) {
+  if (reading.length < 3 || reading.length > 8) return [];
+  const attested = dictionary.orthography?.get(reading);
+  if (attested?.length) {
+    if (!allowPhoneticReading(reading, dictionary) || candidates.some(entry => entry.cost < 6500)) return [];
+    const alternatives = [];
+    for (const [surface, mask] of attested) {
+      if (candidates.some(entry => entry.surface === surface)) continue;
+      for (let n = 0; n < ORTHOGRAPHY_POS_IDS.length; n += 1) {
+        if ((mask & (1 << n)) === 0) continue;
+        const id = ORTHOGRAPHY_POS_IDS[n];
+        alternatives.push({ reading, surface, leftId: id, rightId: id, cost: PHONETIC_COST });
+      }
+    }
+    return alternatives;
+  }
+
+  // Reduplication is productive in Japanese; unknown repeating expressions
+  // may remain phonetic, but independently frequent words must still compose.
+  if (candidates.length) return [];
+  const stem = repeatedStem(reading);
+  if (!stem || !allowPhoneticReading(reading, dictionary) || !/^[\u3041-\u3096]+$/.test(reading)
+      || hasCommonStem(stem, dictionary)) return [];
+  return [
+    { reading, surface: reading, leftId: MIMETIC_ID, rightId: MIMETIC_ID, cost: PHONETIC_COST },
+    { reading, surface: reading, leftId: SAHEN_NOUN_ID, rightId: SAHEN_NOUN_ID, cost: PHONETIC_COST }
+  ];
+}
+
 const OOV_LEFT_ID = 5968;
 const OOV_RIGHT_ID = 5968;
 const ASCII_RUN_COST = 120;
@@ -577,8 +686,8 @@ const ASCII_RUN_COST = 120;
 // a Latin span and left neighbouring kana fragments with no grammatical
 // context (e.g. a sentence-final した after a Latin word could not win over
 // the noun 下).
-const ASCII_LEFT_ID = 1841;
-const ASCII_RIGHT_ID = 1841;
+const ASCII_LEFT_ID = SAHEN_NOUN_ID;
+const ASCII_RIGHT_ID = SAHEN_NOUN_ID;
 const NUMERIC_LEFT_ID = 2044;
 const NUMERIC_RIGHT_ID = 2044;
 const LONG_VOWEL_MARK = 'ー';
@@ -692,6 +801,7 @@ function buildEdges(text, dictionary, position, asciiRun) {
   for (let end = position + 1; end <= max; end += 1) {
     const reading = text.slice(position, end);
     let candidates = dictionary.lookup(reading);
+    const phonetic = phoneticAlternatives(reading, candidates, dictionary);
     // Mozc stores loanword readings with ー (きーぼーど), while users often type
     // doubled vowels (kiiboodo -> きいぼおど). Only fall back when the exact
     // reading is unknown, so ordinary words such as おおきい are unaffected.
@@ -720,6 +830,7 @@ function buildEdges(text, dictionary, position, asciiRun) {
       // array instead of pushing into it, or later conversions would drift.
       if (bestByKey.size > 0) candidates = [...candidates, ...bestByKey.values()];
     }
+    if (phonetic.length) candidates = [...candidates, ...phonetic];
     for (const candidate of candidates) {
       const wordCost = candidate.cost ?? 1000;
       edges.push({
@@ -842,33 +953,6 @@ function viterbi(text, dictionary) {
 }
 
 module.exports = { viterbi };
-
-},
-"src/dictionary/index.js":function(module,exports,__require){
-'use strict';
-
-class Dictionary {
-  constructor(entries = []) {
-    this.byReading = new Map();
-    this.maxReadingLength = 1;
-    for (const entry of entries) {
-      const normalized = Array.isArray(entry)
-        ? { reading: entry[0], surface: entry[1], cost: entry[2] ?? 1000, leftId: 0, rightId: 0 }
-        : { leftId: 0, rightId: 0, cost: 1000, ...entry };
-      if (!normalized.reading || !normalized.surface) continue;
-      const list = this.byReading.get(normalized.reading) || [];
-      list.push(normalized);
-      this.byReading.set(normalized.reading, list);
-      this.maxReadingLength = Math.max(this.maxReadingLength, normalized.reading.length);
-    }
-  }
-
-  lookup(reading) {
-    return this.byReading.get(reading) || [];
-  }
-}
-
-module.exports = { Dictionary };
 
 },
 "src/dictionary/runtime.js":function(module,exports,__require){
@@ -1033,6 +1117,26 @@ class RuntimeDictionary {
     this.groupOffsets = offsets;
   }
 
+  setOrthography(data) {
+    if (data?.format !== 1 || !Array.isArray(data.entries) || data.entries.length > 20000) {
+      throw new Error('Invalid NyaitterIME orthography data');
+    }
+    const entries = new Map();
+    for (const row of data.entries) {
+      if (!Array.isArray(row) || row.length !== 3
+          || typeof row[0] !== 'string' || !/^[\u3041-\u3096]{3,8}$/.test(row[0])
+          || typeof row[1] !== 'string' || !/^[\u3041-\u3096\u30a1-\u30f6\u30fc\u4e00-\u9faf\u3005]{3,12}$/.test(row[1])
+          || !Number.isInteger(row[2]) || row[2] < 1 || row[2] > 31) {
+        throw new Error('Invalid NyaitterIME orthography entry');
+      }
+      const list = entries.get(row[0]) ?? [];
+      if (list.some(([surface]) => surface === row[1])) throw new Error('Duplicate NyaitterIME orthography entry');
+      list.push([row[1], row[2]]);
+      entries.set(row[0], list);
+    }
+    this.orthography = entries;
+  }
+
   addExpansion(data) {
     const expansion = new RuntimeDictionary(data);
     if (this.kind !== CORE_WITH_EXPANSION || expansion.kind !== EXPANSION
@@ -1168,5 +1272,32 @@ class RuntimeDictionary {
 }
 
 module.exports = { RuntimeDictionary, CORE_WITH_EXPANSION, EXPANSION };
+
+},
+"src/dictionary/index.js":function(module,exports,__require){
+'use strict';
+
+class Dictionary {
+  constructor(entries = []) {
+    this.byReading = new Map();
+    this.maxReadingLength = 1;
+    for (const entry of entries) {
+      const normalized = Array.isArray(entry)
+        ? { reading: entry[0], surface: entry[1], cost: entry[2] ?? 1000, leftId: 0, rightId: 0 }
+        : { leftId: 0, rightId: 0, cost: 1000, ...entry };
+      if (!normalized.reading || !normalized.surface) continue;
+      const list = this.byReading.get(normalized.reading) || [];
+      list.push(normalized);
+      this.byReading.set(normalized.reading, list);
+      this.maxReadingLength = Math.max(this.maxReadingLength, normalized.reading.length);
+    }
+  }
+
+  lookup(reading) {
+    return this.byReading.get(reading) || [];
+  }
+}
+
+module.exports = { Dictionary };
 
 }};var cache={};function __require(id){if(cache[id])return cache[id].exports;if(!modules[id])throw new Error('Module not found: '+id);var module={exports:{}};cache[id]=module;modules[id](module,module.exports,__require);return module.exports;}return __require("src/browser.js");});

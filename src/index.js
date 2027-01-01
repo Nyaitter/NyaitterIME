@@ -14,6 +14,7 @@ function getDefaultDictionary() {
     const read = file => zlib.gunzipSync(fs.readFileSync(path.join(dir, file)));
     const dictionary = new core.RuntimeDictionary(read('nyaitter-ime-core.bin.gz'));
     dictionary.addExpansion(read('nyaitter-ime-extension.bin.gz'));
+    dictionary.setOrthography(JSON.parse(read('nyaitter-ime-orthography.json.gz').toString('utf8')));
     defaultDictionary = dictionary;
   }
   return defaultDictionary;

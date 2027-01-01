@@ -159,6 +159,26 @@ class RuntimeDictionary {
     this.groupOffsets = offsets;
   }
 
+  setOrthography(data) {
+    if (data?.format !== 1 || !Array.isArray(data.entries) || data.entries.length > 20000) {
+      throw new Error('Invalid NyaitterIME orthography data');
+    }
+    const entries = new Map();
+    for (const row of data.entries) {
+      if (!Array.isArray(row) || row.length !== 3
+          || typeof row[0] !== 'string' || !/^[\u3041-\u3096]{3,8}$/.test(row[0])
+          || typeof row[1] !== 'string' || !/^[\u3041-\u3096\u30a1-\u30f6\u30fc\u4e00-\u9faf\u3005]{3,12}$/.test(row[1])
+          || !Number.isInteger(row[2]) || row[2] < 1 || row[2] > 31) {
+        throw new Error('Invalid NyaitterIME orthography entry');
+      }
+      const list = entries.get(row[0]) ?? [];
+      if (list.some(([surface]) => surface === row[1])) throw new Error('Duplicate NyaitterIME orthography entry');
+      list.push([row[1], row[2]]);
+      entries.set(row[0], list);
+    }
+    this.orthography = entries;
+  }
+
   addExpansion(data) {
     const expansion = new RuntimeDictionary(data);
     if (this.kind !== CORE_WITH_EXPANSION || expansion.kind !== EXPANSION

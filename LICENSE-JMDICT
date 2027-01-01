@@ -1,0 +1,16 @@
+NyaitterIME's optional orthography data (data/nyaitter-ime-orthography.json.gz)
+is adapted from JMdict_e, maintained by the Electronic Dictionary Research
+and Development Group (EDRDG), edition 2027-01-01.
+Source: http://ftp.edrdg.org/pub/Nihongo/JMdict_e.gz
+Attribution: Electronic Dictionary Research and Development Group, JMdict.
+Project: https://www.edrdg.org/wiki/JMdict-EDICT_Dictionary_Project.html
+License notice: https://www.edrdg.org/edrdg/licence.html
+Data license: Creative Commons Attribution-ShareAlike 4.0 International
+https://creativecommons.org/licenses/by-sa/4.0/legalcode
+
+Changes: selected modern kana spellings and colloquial forms with noun,
+adverb, interjection or related grammatical tags; compared them with the
+bundled Mozc dictionary; retained only missing forms without common exact
+Mozc entries. Stored reading, written form, and grammatical category codes.
+No glosses are copied. The JavaScript source remains MIT; the Mozc and
+English dictionaries retain their existing separate terms.

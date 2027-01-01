@@ -1,6 +1,64 @@
 'use strict';
 
+const { RuntimeDictionary } = require('../dictionary/runtime');
 const UNKNOWN_COST = 8000;
+const MIN_DUPLICATED_STEM_COST = 3000;
+const PHONETIC_COST = 4800;
+const MIMETIC_ID = 16;
+const SAHEN_NOUN_ID = 1841;
+const COMMON_NOUN_ID = 1851;
+const ADJECTIVAL_NOUN_ID = 1931;
+const INTERJECTION_ID = 2591;
+const MOZC_CONTEXT_COUNT = 2672;
+const ORTHOGRAPHY_POS_IDS = [COMMON_NOUN_ID, SAHEN_NOUN_ID, MIMETIC_ID, ADJECTIVAL_NOUN_ID, INTERJECTION_ID];
+
+function allowPhoneticReading(reading, dictionary) {
+  return dictionary instanceof RuntimeDictionary
+    && dictionary.leftSize === MOZC_CONTEXT_COUNT && dictionary.rightSize === MOZC_CONTEXT_COUNT
+    && !dictionary.customReadings?.includes(reading);
+}
+
+function repeatedStem(reading) {
+  if (reading.length < 4 || reading.length % 2) return null;
+  const stem = reading.slice(0, reading.length / 2);
+  return stem + stem === reading ? stem : null;
+}
+
+function hasCommonStem(stem, dictionary) {
+  return stem != null && dictionary.lookup(stem).some(entry => entry.cost < MIN_DUPLICATED_STEM_COST);
+}
+
+// Only lexical evidence can add a missing everyday spelling. Do not demote
+// an established exact match or override a custom word.
+function phoneticAlternatives(reading, candidates, dictionary) {
+  if (reading.length < 3 || reading.length > 8) return [];
+  const attested = dictionary.orthography?.get(reading);
+  if (attested?.length) {
+    if (!allowPhoneticReading(reading, dictionary) || candidates.some(entry => entry.cost < 6500)) return [];
+    const alternatives = [];
+    for (const [surface, mask] of attested) {
+      if (candidates.some(entry => entry.surface === surface)) continue;
+      for (let n = 0; n < ORTHOGRAPHY_POS_IDS.length; n += 1) {
+        if ((mask & (1 << n)) === 0) continue;
+        const id = ORTHOGRAPHY_POS_IDS[n];
+        alternatives.push({ reading, surface, leftId: id, rightId: id, cost: PHONETIC_COST });
+      }
+    }
+    return alternatives;
+  }
+
+  // Reduplication is productive in Japanese; unknown repeating expressions
+  // may remain phonetic, but independently frequent words must still compose.
+  if (candidates.length) return [];
+  const stem = repeatedStem(reading);
+  if (!stem || !allowPhoneticReading(reading, dictionary) || !/^[\u3041-\u3096]+$/.test(reading)
+      || hasCommonStem(stem, dictionary)) return [];
+  return [
+    { reading, surface: reading, leftId: MIMETIC_ID, rightId: MIMETIC_ID, cost: PHONETIC_COST },
+    { reading, surface: reading, leftId: SAHEN_NOUN_ID, rightId: SAHEN_NOUN_ID, cost: PHONETIC_COST }
+  ];
+}
+
 const OOV_LEFT_ID = 5968;
 const OOV_RIGHT_ID = 5968;
 const ASCII_RUN_COST = 120;
@@ -12,8 +70,8 @@ const ASCII_RUN_COST = 120;
 // a Latin span and left neighbouring kana fragments with no grammatical
 // context (e.g. a sentence-final した after a Latin word could not win over
 // the noun 下).
-const ASCII_LEFT_ID = 1841;
-const ASCII_RIGHT_ID = 1841;
+const ASCII_LEFT_ID = SAHEN_NOUN_ID;
+const ASCII_RIGHT_ID = SAHEN_NOUN_ID;
 const NUMERIC_LEFT_ID = 2044;
 const NUMERIC_RIGHT_ID = 2044;
 const LONG_VOWEL_MARK = 'ー';
@@ -127,6 +185,7 @@ function buildEdges(text, dictionary, position, asciiRun) {
   for (let end = position + 1; end <= max; end += 1) {
     const reading = text.slice(position, end);
     let candidates = dictionary.lookup(reading);
+    const phonetic = phoneticAlternatives(reading, candidates, dictionary);
     // Mozc stores loanword readings with ー (きーぼーど), while users often type
     // doubled vowels (kiiboodo -> きいぼおど). Only fall back when the exact
     // reading is unknown, so ordinary words such as おおきい are unaffected.
@@ -155,6 +214,7 @@ function buildEdges(text, dictionary, position, asciiRun) {
       // array instead of pushing into it, or later conversions would drift.
       if (bestByKey.size > 0) candidates = [...candidates, ...bestByKey.values()];
     }
+    if (phonetic.length) candidates = [...candidates, ...phonetic];
     for (const candidate of candidates) {
       const wordCost = candidate.cost ?? 1000;
       edges.push({

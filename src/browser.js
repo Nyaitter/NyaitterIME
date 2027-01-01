@@ -9,6 +9,8 @@ const defaultDictionaryUrl = scriptUrl
   : '../data/nyaitter-ime-core.bin.gz';
 
 let defaultJapanizer = null;
+let provisionalJapanizer = null;
+let fullReadyPromise = null;
 
 async function gunzipResponse(response) {
   if (!response.ok) throw new Error(`Dictionary download failed: ${response.status} ${response.statusText}`);
@@ -19,12 +21,35 @@ async function gunzipResponse(response) {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-async function loadCoreDictionary(url, expansionUrl) {
-  const bytes = await gunzipResponse(await fetch(url));
+async function loadCoreDictionary(url, expansionUrl, orthographyUrl) {
+  const corePath = String(url).split(/[?#]/, 1)[0];
+  const directory = corePath.slice(0, corePath.lastIndexOf('/') + 1);
+  const coreResponse = fetch(url);
+  const readOrthography = async () => {
+    const response = await fetch(orthographyUrl ?? directory + 'nyaitter-ime-orthography.json.gz');
+    return JSON.parse(new TextDecoder().decode(await gunzipResponse(response)));
+  };
+  const safeRead = () => readOrthography().then(data => ({ data }), error => ({ error }));
+  let initial = safeRead();
+  const bytes = await gunzipResponse(await coreResponse);
   const dictionary = new core.RuntimeDictionary(bytes);
+  let orthographyPending;
+  dictionary.loadOrthography = () => {
+    if (!orthographyPending) {
+      const request = initial ?? safeRead();
+      initial = null;
+      orthographyPending = request.then(({ data, error }) => {
+        if (error) throw error;
+        dictionary.setOrthography(data);
+      }).catch(error => {
+        orthographyPending = undefined;
+        throw error;
+      });
+    }
+    return orthographyPending;
+  };
   if (dictionary.kind === CORE_WITH_EXPANSION) {
-    const corePath = String(url).split(/[?#]/, 1)[0];
-    const sibling = corePath.slice(0, corePath.lastIndexOf('/') + 1) + 'nyaitter-ime-extension.bin.gz';
+    const sibling = directory + 'nyaitter-ime-extension.bin.gz';
     let pending;
     dictionary.loadExpansion = () => {
       if (!pending) {
@@ -44,24 +69,28 @@ async function loadCoreDictionary(url, expansionUrl) {
 
 async function loadDictionary(url = defaultDictionaryUrl) {
   const dictionary = await loadCoreDictionary(url);
-  await dictionary.loadExpansion?.();
+  await Promise.all([dictionary.loadOrthography?.(), dictionary.loadExpansion?.()]);
   return dictionary;
 }
 
-async function create(options = {}) {
+async function createCore(options = {}) {
   if (options.dictionary != null) return new core.Japanizer(options);
-  const dictionary = await loadCoreDictionary(options.dictionaryUrl ?? defaultDictionaryUrl, options.expansionUrl);
-  const ime = new core.Japanizer({ ...options, dictionary });
-  if (dictionary.loadExpansion) {
-    setTimeout(() => {
-      dictionary.loadExpansion().catch(error => console.warn(error));
-    }, 0);
-  }
+  const dictionary = await loadCoreDictionary(options.dictionaryUrl ?? defaultDictionaryUrl, options.expansionUrl, options.orthographyUrl);
+  return new core.Japanizer({ ...options, dictionary });
+}
+
+async function withFullDictionary(ime) {
+  if (ime) await Promise.all([ime.dictionary.loadOrthography?.(), ime.dictionary.loadExpansion?.()]);
   return ime;
 }
 
+async function create(options = {}) {
+  return withFullDictionary(await createCore(options));
+}
+
 async function init(options = {}) {
-  defaultJapanizer = await create(options);
+  provisionalJapanizer = await createCore(options);
+  defaultJapanizer = await withFullDictionary(provisionalJapanizer);
   return defaultJapanizer;
 }
 
@@ -76,11 +105,31 @@ function createSession(options) {
 }
 
 function toHiragana(text, options) {
-  if (defaultJapanizer) return defaultJapanizer.toHiragana(text, options);
+  if (defaultJapanizer || provisionalJapanizer) return (defaultJapanizer || provisionalJapanizer).toHiragana(text, options);
   return core.normalizeInputSymbols(core.defaultRomanizer.convert(text, options));
 }
 
-const ready = typeof fetch === 'function' ? init() : Promise.resolve(null);
+// The core can provide a reading immediately; kanji conversion is ready only
+// when all dictionary entries are available. Reuse the same expansion request.
+const coreReady = typeof fetch === 'function' ? createCore().then(ime => {
+  provisionalJapanizer = ime;
+  return ime;
+}) : Promise.resolve(null);
+
+function ensureReady() {
+  if (defaultJapanizer) return Promise.resolve(defaultJapanizer);
+  if (!fullReadyPromise) {
+    fullReadyPromise = coreReady.then(withFullDictionary).then(ime => {
+      defaultJapanizer = ime;
+      return ime;
+    }).catch(error => {
+      fullReadyPromise = null;
+      throw error;
+    });
+  }
+  return fullReadyPromise;
+}
+const ready = ensureReady();
 
 module.exports = {
   ...core,
@@ -91,5 +140,7 @@ module.exports = {
   createSession,
   toHiragana,
   ready,
+  coreReady,
+  ensureReady,
   defaultDictionaryUrl
 };

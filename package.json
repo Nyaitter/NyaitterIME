@@ -25,17 +25,20 @@
     "tools/build-browser.js",
     "tools/build-mozc-runtime-stream.js",
     "tools/build-split-dictionary.js",
+    "tools/build-orthography.js",
     "test",
     "README.md",
     "LICENSE",
     "LICENSE-MOZC",
     "LICENSE-ESDB",
+    "LICENSE-JMDICT",
     "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
     "build": "node tools/build-browser.js",
     "test": "node --test",
     "split-dict": "node tools/build-split-dictionary.js",
+    "build-orthography": "node tools/build-orthography.js",
     "update-dict": "node tools/build-mozc-runtime-stream.js",
     "pack:check": "npm pack --dry-run"
   },
